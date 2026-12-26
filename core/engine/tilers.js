@@ -34,6 +34,7 @@ export function toggle_floating_window(tiler, ext) {
     if (float_except) {
         if (ext.contains_tag(focused.entity, Ecs.ForceTile)) {
             ext.delete_tag(focused.entity, Ecs.ForceTile);
+            focused.smart_gapped = false;
             if (tiler.attached.contains(focused.entity)) tiler.detach_window(ext, focused.entity);
         } else {
             ext.add_tag(focused.entity, Ecs.ForceTile);
@@ -44,6 +45,7 @@ export function toggle_floating_window(tiler, ext) {
         tiler.auto_tile(ext, focused, false);
     } else if (tiler.attached.contains(focused.entity)) {
         tiler.detach_window(ext, focused.entity);
+        focused.smart_gapped = false;
         ext.add_tag(focused.entity, Ecs.Floating);
     }
     ext.register_fn?.(() => (focused.activate(true), ext.show_border_on_focused?.()));
@@ -67,7 +69,8 @@ export function cascade_float_windows(ext, focused = ext.focus_window?.()) {
         let idx = 0;
         const seen = new Set();
         for (const win of wins) {
-            win.meta?.get_compositor_private?.()?.show?.();
+            win.smart_gapped = false;
+            if (is_on_active_workspace(win, ext)) win.meta?.get_compositor_private?.()?.show?.();
             const mon = win.meta?.get_monitor?.() ?? 0, area = ext.monitor_work_area(mon), saved = win.floating_rect;
             const is_full = is_full_work_area_rect(saved, area, ext.gap_outer ?? 0);
             const sig = saved && !is_full ? `${mon}:${saved.x}:${saved.y}:${saved.width}:${saved.height}` : null;

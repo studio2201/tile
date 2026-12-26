@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Interactive drag-and-drop placement, window tree swapping, and unstacking.
 
+import { entity_eq } from '../ecs/world.js';
 import * as geom from '../geom/rectangle.js';
 import { is_on_active_workspace } from '../tilers.js';
 import * as node from './node.js';
@@ -30,7 +31,8 @@ function find_drop_target(auto_tiler, ext, win, cursor, monitor, workspace) {
     if (!fork) return null;
     const both_windows = fork.left.inner.kind === node.NodeKind.WINDOW &&
         fork.right?.inner.kind === node.NodeKind.WINDOW;
-    if (attach_to === null && both_windows) {
+    if (attach_to === null && both_windows && fork.monitor === monitor &&
+        (ext.should_ignore_workspace?.(monitor) || fork.workspace === workspace)) {
         const attaching = fork.left.is_window(win.entity) ? fork.right.inner.entity : fork.left.inner.entity;
         attach_to = ext.windows.get(attaching);
     }
@@ -67,9 +69,11 @@ export function drag_overlay_rect(auto_tiler, ext, win, cursor, monitor, workspa
 }
 
 export function attach_swap(auto_tiler, ext, a, b) {
+    if (entity_eq(a, b)) return;
     const a_ent = auto_tiler.attached.get(a), b_ent = auto_tiler.attached.get(b);
     const a_raw = ext.windows.get(a), b_raw = ext.windows.get(b);
     if (!a_ent || !b_ent || !a_raw || !b_raw) return;
+    if (a_raw.stack !== null && a_raw.stack === b_raw.stack) return;
     const a_fork = auto_tiler.forest.forks.get(a_ent), b_fork = auto_tiler.forest.forks.get(b_ent);
     if (!a_fork || !b_fork) return;
     const resolve_stacked = (ent, win) => {
@@ -80,7 +84,7 @@ export function attach_swap(auto_tiler, ext, a, b) {
         return next_win ? [stack_obj.active, next_win, stack_obj] : null;
     };
     const res_a = resolve_stacked(a, a_raw), res_b = resolve_stacked(b, b_raw);
-    if (!res_a || !res_b) return;
+    if (!res_a || !res_b || entity_eq(res_a[0], res_b[0])) return;
     const [next_a, a_win, a_stack_obj] = res_a;
     const [next_b, b_win, b_stack_obj] = res_b;
     const a_stack = a_raw.stack, b_stack = b_raw.stack;
@@ -103,30 +107,28 @@ export function attach_swap(auto_tiler, ext, a, b) {
 }
 
 export function unstack_window(auto_tiler, ext, fork, win, toggled = false) {
-    const stack_toggle = (f, branch) => {
-        if (branch.inner.entities.length === 1) {
-            win.stack = null;
-            auto_tiler.forest.stacks.remove(branch.inner.idx)?.destroy();
-            f.measure(auto_tiler.forest, ext, f.area, auto_tiler.forest.on_record());
-            return node.Node.window(win.entity);
-        }
-        return null;
+    const drop_single = (branch) => {
+        if (branch.inner.entities.length !== 1) return null;
+        win.stack = null;
+        auto_tiler.forest.stacks.remove(branch.inner.idx)?.destroy();
+        return node.Node.window(win.entity);
     };
+    let target = fork;
     if (toggled && fork.left.is_window(win.entity)) {
         auto_tiler.stack_branch(ext, fork, win, 'left');
     } else if (fork.left.is_in_stack(win.entity)) {
-        const n = stack_toggle(fork, fork.left);
+        const n = drop_single(fork.left);
         if (n) {
             fork.left = n;
-            if (!fork.right) auto_tiler.forest.reassign_to_parent(fork, n);
+            if (!fork.right) target = auto_tiler.forest.reassign_to_parent(fork, n) ?? fork;
         }
     } else if (toggled && fork.right?.is_window(win.entity)) {
         auto_tiler.stack_branch(ext, fork, win, 'right');
     } else if (fork.right?.is_in_stack(win.entity)) {
-        const n = stack_toggle(fork, fork.right);
+        const n = drop_single(fork.right);
         if (n) fork.right = n;
     }
-    auto_tiler.tile(ext, fork, fork.area);
+    auto_tiler.tile(ext, target, target.area);
 }
 
 export function on_drop(auto_tiler, ext, win, via_overview = false) {

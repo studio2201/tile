@@ -64,7 +64,37 @@ export function set_gap_outer(ext, gap) {
     ext.gap_outer = gap * ext.dpi;
 }
 
-export function update_display_configuration(ext, workareas_only) {
+function workarea_signature() {
+    const n = global.display.get_n_monitors(), ws = global.workspace_manager.get_active_workspace();
+    const parts = [`${n}:${global.workspace_manager.get_n_workspaces()}`];
+    for (let i = 0; i < n; i += 1) {
+        const a = ws?.get_work_area_for_monitor(i);
+        if (a) parts.push(`${a.x},${a.y},${a.width},${a.height}`);
+    }
+    return parts.join('|');
+}
+
+export function schedule_display_update(ext, workareas_only, force = false) {
+    ext._pending_display_workareas_only = ext._display_update_pending
+        ? (ext._pending_display_workareas_only && workareas_only) : workareas_only;
+    ext._pending_display_force = Boolean(ext._pending_display_force || force);
+    if (ext._display_update_pending) return;
+    ext._display_update_pending = true;
+    ext.register_fn(() => {
+        const wa_only = ext._pending_display_workareas_only, run_force = ext._pending_display_force;
+        ext._display_update_pending = false;
+        ext._pending_display_force = false;
+        if (ext._destroying) return;
+        const sig = workarea_signature();
+        if (!run_force && wa_only && sig === ext._last_workarea_sig) return;
+        ext._last_workarea_sig = sig;
+        for (const [, w] of ext.windows.iter()) w._last_requested_rect = null;
+        update_display_configuration(ext, wa_only);
+        ext.show_border_on_focused();
+    });
+}
+
+function update_display_configuration(ext, workareas_only) {
     if (!ext.auto_tiler) {
         for (const [, win] of ext.windows.iter()) {
             if (!win.is_tilable(ext) || win.meta.minimized) continue;
@@ -112,35 +142,23 @@ export function sync_strip_peeks(ext, strip_id, rects) {
     const key = `${strip_id[0]}:${strip_id[1]}`;
     const active = strip_id[1] === ext.active_workspace() || ext.should_ignore_workspace(strip_id[0]);
     const has_fs = global.display.get_monitor_in_fullscreen(strip_id[0]);
-    if (!rects || !active || has_fs || (!rects.left && !rects.right)) {
+    if (rects === null) {
         const old = ext.strip_peeks.get(key);
-        if (old) {
-            old.left?.destroy?.();
-            old.right?.destroy?.();
-            ext.strip_peeks.delete(key);
-        }
+        if (old) { old.left?.destroy?.(); old.right?.destroy?.(); ext.strip_peeks.delete(key); }
+        return;
+    }
+    if (!active || has_fs || (!rects.left && !rects.right)) {
+        const old = ext.strip_peeks.get(key);
+        if (old) { old.left?.hide?.(); old.right?.hide?.(); }
         return;
     }
     let pair = ext.strip_peeks.get(key), created = false;
-    if (!pair) {
-        pair = { left: null, right: null };
-        ext.strip_peeks.set(key, pair);
-    }
+    if (!pair) { pair = { left: null, right: null }; ext.strip_peeks.set(key, pair); }
     for (const [side, delta] of [['left', -1], ['right', 1]]) {
         const r = rects[side];
-        if (!r) {
-            if (pair[side]) {
-                pair[side].destroy();
-                pair[side] = null;
-            }
-            continue;
-        }
+        if (!r) { pair[side]?.hide?.(); continue; }
         if (!pair[side]) {
-            const btn = new St.Button({
-                style_class: 'tile-strip-peek',
-                reactive: true,
-                can_focus: false,
-            });
+            const btn = new St.Button({ style_class: 'tile-strip-peek', reactive: true, can_focus: false });
             btn.connect('clicked', () => ext.auto_tiler?.focus_step?.(ext, delta, true, strip_id));
             global.window_group.add_child(btn);
             pair[side] = btn;
@@ -153,20 +171,21 @@ export function sync_strip_peeks(ext, strip_id, rects) {
     sync_accent_styles(ext, created);
 }
 
-export function attach_display_signals(ext, connect, display) {
+export function attach_display_signals(ext, connect, display, clear_first_restack) {
     connect(display, 'window-created', (_d, win) => ext.register(log.ExtEvent.WindowCreate(win)));
     connect(display, 'restacked', () => {
         const win = ext.focus_window();
-        if (win) win.awaiting_first_restack = false;
-        win?.update_border_layout();
+        if (win?.awaiting_first_restack && win.meta?.mapped) clear_first_restack?.(ext, win);
+        if (!win?.grab) win?.update_border_layout();
     });
     connect(display, 'notify::focus-window', () => {
         ext.register_fn(() => {
             const win = ext.focus_window();
             if (win) ext.on_focused(win);
+            else ext.show_border_on_focused();
         });
     });
-    connect(display, 'workareas-changed', () => update_display_configuration(ext, true));
+    connect(display, 'workareas-changed', () => schedule_display_update(ext, true));
 }
 
 export function unload_theme(ext) {

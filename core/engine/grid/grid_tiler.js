@@ -52,7 +52,7 @@ export class GridTiler {
     attach_to_monitor(ext, win, workspace_id, smart_gaps, tile = true) {
         const id = ext.should_ignore_workspace?.(workspace_id[0]) ? [workspace_id[0], 0] : workspace_id;
         const rect = clamp_toplevel_rect(ext, id[0], smart_gaps);
-        const [entity, fork] = this.forest.create_toplevel(win.entity, rect.clone(), id);
+        const [entity, fork] = this.forest.create_toplevel(win.entity, rect.clone(), id, ext);
         this.forest.on_attach(entity, win.entity);
         fork.smart_gapped = smart_gaps;
         win.smart_gapped = smart_gaps;

@@ -72,26 +72,20 @@ export const Movement = Object.freeze({
 // Classifies a rectangle delta (`from` -> `change`) into directional grow/shrink bitflags
 // so the BSP tree knows which fork boundary was dragged by the user.
 function calculate(from, change) {
-    const xpos = from.x === change.x;
-    const ypos = from.y === change.y;
-    if (xpos && ypos) {
-        if (from.width === change.width) {
-            if (from.height === change.height) return Movement.NONE;
-            if (from.height < change.height) return Movement.GROW | Movement.DOWN;
-            return Movement.SHRINK | Movement.UP;
-        }
-        if (from.width < change.width) return Movement.GROW | Movement.RIGHT;
-        return Movement.SHRINK | Movement.LEFT;
+    const dx = from.x !== change.x || from.width !== change.width;
+    const dy = from.y !== change.y || from.height !== change.height;
+    if (!dx && !dy) return Movement.NONE;
+    if (dx && dy) return Movement.MOVED;
+    if (dx) {
+        if (from.width === change.width) return Movement.MOVED;
+        return from.x === change.x
+            ? (from.width < change.width ? Movement.GROW | Movement.RIGHT : Movement.SHRINK | Movement.LEFT)
+            : (from.width < change.width ? Movement.GROW | Movement.LEFT : Movement.SHRINK | Movement.RIGHT);
     }
-    if (xpos) {
-        if (from.height < change.height) return Movement.GROW | Movement.UP;
-        return Movement.SHRINK | Movement.DOWN;
-    }
-    if (ypos) {
-        if (from.width < change.width) return Movement.GROW | Movement.LEFT;
-        return Movement.SHRINK | Movement.RIGHT;
-    }
-    return Movement.MOVED;
+    if (from.height === change.height) return Movement.MOVED;
+    return from.y === change.y
+        ? (from.height < change.height ? Movement.GROW | Movement.DOWN : Movement.SHRINK | Movement.UP)
+        : (from.height < change.height ? Movement.GROW | Movement.UP : Movement.SHRINK | Movement.DOWN);
 }
 
 export class GrabOp {
@@ -131,7 +125,7 @@ export function on_active_workspace(win, ext) {
     // Mutter's workspaces-only-on-primary pins secondary monitors to workspace 0,
     // which is the workspace tile maps the windows living there to.
     const mon = win.meta?.get_monitor?.() ?? 0;
-    if (ext.should_ignore_workspace?.(mon)) return ws === 0;
+    if (ext.should_ignore_workspace?.(mon)) return true;
     return false;
 }
 

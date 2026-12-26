@@ -86,7 +86,7 @@ function smart_border_hidden(win, ext) {
     let count = 0;
     for (const [, w] of ext.windows?.iter?.() ?? []) {
         const meta = w?.meta;
-        if (!meta || meta.minimized || w.stack_Previously_hidden || meta.get_monitor() !== mon) continue;
+        if (!meta || w._unmanaged || meta.minimized || w.stack_Previously_hidden || meta.get_monitor() !== mon) continue;
         if (!on_active_workspace(w, ext) || meta.get_window_type?.() !== Meta.WindowType.NORMAL) continue;
         if (meta.is_attached_dialog?.() || meta.is_override_redirect?.() || meta.is_skip_taskbar?.()) continue;
         const title = meta.get_title?.() ?? '';
@@ -124,7 +124,7 @@ export class WindowBorder {
     }
 
     show(win) {
-        if (!win || !window_hint_visible(win, this.ext) || dialog_has_focus()) {
+        if (!win || win._unmanaged || !window_hint_visible(win, this.ext) || dialog_has_focus()) {
             this.hide();
             return;
         }

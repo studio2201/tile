@@ -9,7 +9,7 @@ const A11Y_INTERFACE_SCHEMA = 'org.gnome.desktop.a11y.interface';
 const WM_PREFERENCES_SCHEMA = 'org.gnome.desktop.wm.preferences';
 const MUTTER_SCHEMA = 'org.gnome.mutter';
 
-export function settings_new_schema(schema) {
+function settings_new_schema(schema) {
     const source = Gio.SettingsSchemaSource.get_default();
     if (!source) return null;
     return source.lookup(schema, true) ? new Gio.Settings({ schema_id: schema }) : null;
@@ -18,8 +18,11 @@ export function settings_new_schema(schema) {
 const BOOL_KEYS = Object.freeze(['active-hint', 'enable-shortcuts', 'mouse-cursor-follow',
     'show-skip-taskbar', 'smart-border', 'smart-gaps', 'snap-to-grid', 'stacking-with-mouse']);
 
-const UINT_KEYS = Object.freeze(['active-hint-border-radius', 'active-hint-size', 'column-size',
-    'gap-inner', 'gap-outer', 'log-level', 'max-window-width', 'mouse-cursor-focus-location', 'row-size']);
+const UINT_BOUNDS = Object.freeze({
+    'active-hint-border-radius': [0, 32], 'active-hint-size': [1, 16], 'column-size': [16, 512],
+    'gap-inner': [0, 64], 'gap-outer': [0, 64], 'log-level': [0, 4],
+    'max-window-width': [0, 7680], 'mouse-cursor-focus-location': [0, 4], 'row-size': [16, 512],
+});
 
 export const TILING_MODES = Object.freeze(['grid', 'strip', 'float']);
 
@@ -43,10 +46,10 @@ export class ExtensionSettings {
             this[`set_${prop}`] = (v) => this.ext.set_boolean(key, Boolean(v));
         }
 
-        for (const key of UINT_KEYS) {
+        for (const [key, [lo, hi]] of Object.entries(UINT_BOUNDS)) {
             const prop = key.replace(/-/g, '_'), ckey = `ext:${key}`;
             this[prop] = () => this._cached(ckey, () => this.ext.get_uint(key));
-            this[`set_${prop}`] = (v) => this.ext.set_uint(key, Math.max(0, Number(v) | 0));
+            this[`set_${prop}`] = (v) => this.ext.set_uint(key, Math.max(lo, Math.min(hi, Number(v) | 0)));
         }
 
         const fr = this.ext.get_strv('focus-right');
@@ -82,10 +85,6 @@ export class ExtensionSettings {
         if (current !== next) this.ext.set_string('tiling-mode', next);
     }
 
-    set_active_hint_size(size) {
-        this.ext.set_uint('active-hint-size', Math.max(1, Math.min(16, Number(size) | 0)));
-    }
-
     focus_follows_mouse() {
         return this.wm ? this._cached('wm:focus-mode', () => this.wm.get_string('focus-mode') !== 'click') : false;
     }
@@ -116,32 +115,30 @@ export class ExtensionSettings {
     }
 
     set_hint_color_rgba(css_str) {
-        this.ext.set_string('hint-color-rgba', format_rgba(parse_rgba(css_str)));
+        const next = format_rgba(parse_rgba(css_str));
+        if (this.hint_color_rgba() !== next) this.ext.set_string('hint-color-rgba', next);
     }
 
     reset_defaults() {
-        this.ext.delay();
-        try {
-            this.set_tiling_mode('grid');
-            this.set_enable_shortcuts(true);
-            this.set_smart_border(false);
-            this.set_smart_gaps(false);
-            this.set_snap_to_grid(false);
-            this.set_stacking_with_mouse(true);
-            this.set_show_skip_taskbar(true);
-            this.set_max_window_width(0);
-            this.set_mouse_cursor_follow(false);
-            this.set_mouse_cursor_focus_location(0);
-            this.set_log_level(0);
-            this.set_active_hint(true);
-            this.set_active_hint_size(2);
-            this.set_active_hint_border_radius(2);
-            this.set_gap_inner(6);
-            this.set_gap_outer(6);
-            this.set_hint_color_rgba('rgb(255,0,0)');
-        } finally {
-            this.ext.apply();
-        }
+        this.set_tiling_mode('grid');
+        this.set_enable_shortcuts(true);
+        this.set_smart_border(false);
+        this.set_smart_gaps(false);
+        this.set_snap_to_grid(false);
+        this.set_stacking_with_mouse(true);
+        this.set_show_skip_taskbar(true);
+        this.set_column_size(64);
+        this.set_row_size(64);
+        this.set_max_window_width(0);
+        this.set_mouse_cursor_follow(false);
+        this.set_mouse_cursor_focus_location(0);
+        this.set_log_level(0);
+        this.set_active_hint(true);
+        this.set_active_hint_size(2);
+        this.set_active_hint_border_radius(2);
+        this.set_gap_inner(6);
+        this.set_gap_outer(6);
+        this.set_hint_color_rgba('rgb(255,0,0)');
     }
 
     destroy() {

@@ -11,7 +11,7 @@ import { is_on_active_workspace } from '../../core/engine/tilers.js';
 
 const SelectWindowDialog = GObject.registerClass(
     class SelectWindowDialog extends ModalDialog.ModalDialog {
-        _init(select_cb, cancel_cb) {
+        _init() {
             super._init({
                 destroyOnClose: true,
                 shellReactive: true,
@@ -31,23 +31,16 @@ const SelectWindowDialog = GObject.registerClass(
 
             this.addButton({
                 label: 'Cancel',
-                action: () => {
-                    this.close();
-                    if (cancel_cb) cancel_cb();
-                },
+                action: () => this.close(),
                 key: Clutter.KEY_Escape,
             });
-
-            if (this.open()) {
-                if (select_cb) select_cb();
-            } else if (cancel_cb) cancel_cb();
         }
     },
 );
 
 const OverviewDialog = GObject.registerClass(
     class OverviewDialog extends ModalDialog.ModalDialog {
-        _init(add_rule, remove_rule, toggle_rule, config, cancel_cb) {
+        _init(add_rule, remove_rule, toggle_rule, config) {
             super._init({
                 styleClass: 'tile-exceptions',
                 destroyOnClose: true,
@@ -88,14 +81,9 @@ const OverviewDialog = GObject.registerClass(
 
             this.addButton({
                 label: 'Close',
-                action: () => {
-                    this.close();
-                    if (cancel_cb) cancel_cb();
-                },
+                action: () => this.close(),
                 key: Clutter.KEY_Escape,
             });
-
-            if (!this.open() && cancel_cb) cancel_cb();
         }
 
         populate_rules() {
@@ -143,31 +131,30 @@ export class ExceptionDialog {
 
     open() {
         this.close();
-        this.dialog = new OverviewDialog(
+        const dlg = new OverviewDialog(
             () => this.start_window_picker(),
-            (wm_class, wm_title) => {
-                this.ext.conf.remove_user_exception(wm_class, wm_title);
-                this.ext.reload_config();
-            },
-            (wm_class, wm_title, disabled) => {
-                this.ext.conf.toggle_system_exception(wm_class, wm_title, disabled);
-                this.ext.reload_config();
-            },
+            (wm_class, wm_title) => this.ext.conf.remove_user_exception(wm_class, wm_title),
+            (wm_class, wm_title, disabled) => this.ext.conf.toggle_system_exception(wm_class, wm_title, disabled),
             this.ext.conf,
-            () => {
-                this.dialog = null;
-            },
         );
+        const clear = () => { if (this.dialog === dlg) this.dialog = null; };
+        dlg.connect('closed', clear);
+        dlg.connect('destroy', clear);
+        this.dialog = dlg;
+        if (!dlg.open()) {
+            clear();
+            dlg.destroy();
+        }
     }
 
     pick_window_at(x, y) {
         const actors = global.get_window_actors();
         for (let i = actors.length - 1; i >= 0; i -= 1) {
             const actor = actors[i];
-            if (!actor || actor.visible === false) continue;
+            if (!actor || actor.is_destroyed?.() || actor.visible === false) continue;
             const meta = actor.get_meta_window();
             const sw = meta ? this.ext.get_window(meta) : null;
-            if (!sw || sw.stack_Previously_hidden || !is_on_active_workspace(sw, this.ext)) continue;
+            if (!sw || sw._unmanaged || sw.stack_Previously_hidden || !is_on_active_workspace(sw, this.ext)) continue;
             const r = sw.rect();
             if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) return sw;
         }
@@ -176,42 +163,45 @@ export class ExceptionDialog {
 
     start_window_picker() {
         this.close();
-        this.dialog = new SelectWindowDialog(
-            () => {
-                const sig = global.stage.connect('button-press-event', () => {
-                    const [x, y] = global.get_pointer();
-                    let cur = global.stage.get_actor_at_pos(Clutter.PickMode.ALL, x, y);
-                    let picked = null, inside_dialog = false;
-                    for (let depth = 0; cur && depth < 16; depth += 1) {
-                        if (this.dialog && cur === this.dialog.dialogLayout) {
-                            inside_dialog = true;
-                            break;
-                        }
-                        if (typeof cur.get_meta_window === 'function') {
-                            picked = this.ext.get_window(cur.get_meta_window());
-                            if (picked) break;
-                        }
-                        cur = cur.get_parent();
-                    }
-                    if (inside_dialog) return Clutter.EVENT_PROPAGATE;
-                    const win = picked ?? this.pick_window_at(x, y);
-                    this.close();
-                    if (win) {
-                        const wm_class = win.meta.get_wm_class();
-                        if (wm_class) {
-                            this.ext.conf.add_app_exception(wm_class);
-                            this.ext.reload_config();
-                        }
-                    }
-                    return Clutter.EVENT_STOP;
-                });
-                this.picker_signals.push(sig);
-            },
-            () => {
-                this.dialog = null;
-                this.cleanup_picker();
-            },
-        );
+        const dlg = new SelectWindowDialog();
+        const on_done = () => {
+            if (this.dialog !== dlg) return;
+            this.cleanup_picker();
+            this.dialog = null;
+        };
+        dlg.connect('closed', on_done);
+        dlg.connect('destroy', on_done);
+        this.dialog = dlg;
+        if (!dlg.open()) {
+            on_done();
+            dlg.destroy();
+            return;
+        }
+        const sig = global.stage.connect('button-press-event', () => {
+            const [x, y] = global.get_pointer();
+            let cur = global.stage.get_actor_at_pos(Clutter.PickMode.ALL, x, y);
+            let picked = null, inside_dialog = false;
+            for (let depth = 0; cur && depth < 16; depth += 1) {
+                if (this.dialog && cur === this.dialog.dialogLayout) {
+                    inside_dialog = true;
+                    break;
+                }
+                if (typeof cur.get_meta_window === 'function') {
+                    picked = this.ext.get_window(cur.get_meta_window());
+                    if (picked) break;
+                }
+                cur = cur.get_parent();
+            }
+            if (inside_dialog) return Clutter.EVENT_PROPAGATE;
+            const win = picked ?? this.pick_window_at(x, y);
+            this.close();
+            if (win) {
+                const wm_class = win.meta.get_wm_class();
+                if (wm_class) this.ext.conf.add_app_exception(wm_class);
+            }
+            return Clutter.EVENT_STOP;
+        });
+        this.picker_signals.push(sig);
     }
 
     cleanup_picker() {

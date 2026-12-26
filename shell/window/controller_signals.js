@@ -8,51 +8,34 @@ import { GrabOp, is_keyboard_op, is_resize_op, is_move_op, on_active_workspace }
 import { drag_overlay_rect } from '../../core/engine/grid/grid_drop.js';
 import * as log from '../../core/engine/ecs/events.js';
 import {
-    attach_display_signals, load_theme, set_gap_inner, set_gap_outer,
-    sync_accent_styles, update_display_configuration, update_scale,
+    attach_display_signals, load_theme, schedule_display_update, set_gap_inner, set_gap_outer,
+    sync_accent_styles, update_scale,
 } from './controller_display.js';
 
 export function cancel_drag_signal(ext) {
-    if (ext.drag_signal !== null) {
-        GLib.source_remove(ext.drag_signal);
-        ext.drag_signal = null;
-    }
+    if (ext.drag_signal !== null) { GLib.source_remove(ext.drag_signal); ext.drag_signal = null; }
     ext.grab_op = null;
 }
 
 function on_grab_start(ext, meta_win, op) {
     const win = ext.get_window(meta_win);
     if (!win) return;
-    win.grab = true;
-    win.prev_rect = win.rect();
+    Object.assign(win, { grab: true, _last_requested_rect: null, prev_rect: win.rect() });
     cancel_drag_signal(ext);
     ext.grab_op = new GrabOp(win.entity, win.prev_rect);
-    ext.size_signals_block(win);
-
-    if (
-        Main.overview.visible || is_keyboard_op(op) || is_resize_op(op) ||
-        !ext.auto_tiler || ext.auto_tiler.is_strip || !win.is_tilable(ext)
-    ) {
-        return;
-    }
-
-    const active_ws = ext.active_workspace();
+    if (Main.overview.visible || is_keyboard_op(op) || is_resize_op(op) ||
+        !ext.auto_tiler || ext.auto_tiler.is_strip || !win.is_tilable(ext)) return;
     let last_rect = null;
     ext.drag_signal = GLib.timeout_add(GLib.PRIORITY_LOW, 200, () => {
         try {
             if (!win.grab || !ext.auto_tiler || !ext.grab_op || ext.grab_op.entity !== win.entity) {
-                ext.overlay.visible = false;
-                ext.drag_signal = null;
+                ext.overlay.visible = false; ext.drag_signal = null;
                 return GLib.SOURCE_REMOVE;
             }
             const [cursor, monitor] = ext.cursor_status();
-            const workspace = ext.should_ignore_workspace(monitor) ? 0 : active_ws;
+            const workspace = ext.should_ignore_workspace(monitor) ? 0 : ext.active_workspace();
             const rect = drag_overlay_rect(ext.auto_tiler, ext, win, cursor, monitor, workspace);
-            if (!rect) {
-                ext.overlay.visible = false;
-                last_rect = null;
-                return GLib.SOURCE_CONTINUE;
-            }
+            if (!rect) { ext.overlay.visible = false; last_rect = null; return GLib.SOURCE_CONTINUE; }
             if (!last_rect || last_rect.x !== rect.x || last_rect.y !== rect.y ||
                 last_rect.width !== rect.width || last_rect.height !== rect.height) {
                 last_rect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
@@ -62,6 +45,7 @@ function on_grab_start(ext, meta_win, op) {
             return GLib.SOURCE_CONTINUE;
         } catch (err) {
             log.warn(`drag preview error: ${err}`);
+            if (ext.overlay) ext.overlay.visible = false;
             ext.drag_signal = null;
             return GLib.SOURCE_REMOVE;
         }
@@ -77,7 +61,7 @@ function on_grab_end(ext, meta_win, op) {
     const win = ext.get_window(meta_win);
     if (!win) return;
     win.grab = false;
-    ext.size_signals_unblock(win);
+    win._last_requested_rect = null;
 
     if (!ext.auto_tiler || !win.is_tilable(ext)) {
         win.floating_rect = win.rect();
@@ -125,23 +109,23 @@ export function attach_controller_signals(ext) {
     const stage_ctx = St.ThemeContext.get_for_stage(global.stage);
 
     connect(stage_ctx, 'notify::scale-factor', () => {
+        const prev = ext.dpi;
         update_scale(ext);
-        ext.retile_workspace();
-        ext.show_border_on_focused();
+        if (ext.dpi !== prev) schedule_display_update(ext, true, true);
     });
     connect(stage_ctx, 'changed', () => load_theme(ext));
     connect(display, 'grab-op-begin', (_d, win, op) => on_grab_start(ext, win, op));
     connect(display, 'grab-op-end', (_d, win, op) => on_grab_end(ext, win, op));
-    attach_display_signals(ext, connect, display);
+    attach_display_signals(ext, connect, display, clear_first_restack);
     // The focused item may be a modal dialog (the app launcher), which is not a
     // Meta.Window; the active hint follows the key focus to mark it.
-    connect(global.stage, 'notify::key-focus',
-        () => ext.register_fn(() => ext.show_border_on_focused()));
-    connect(Main.layoutManager, 'monitors-changed', () => update_display_configuration(ext, false));
+    connect(global.stage, 'notify::key-focus', () => ext.register_fn(() => ext.show_border_on_focused()));
+    connect(Main.layoutManager, 'monitors-changed', () => schedule_display_update(ext, false, true));
 
+    const eff_ws = (w) => (ext.should_ignore_workspace(w.meta.get_monitor()) ? 0 : w.workspace_id());
     const sync_workspaces = () => {
         const drifted = [];
-        for (const [, w] of ext.windows.iter()) if (w.workspace_id() !== w.known_workspace) drifted.push(w);
+        for (const [, w] of ext.windows.iter()) if (eff_ws(w) !== w.known_workspace) drifted.push(w);
         if (ext.auto_tiler) for (const w of drifted) ext.auto_tiler.detach_window(ext, w.entity, false, true);
         for (const w of drifted) w.workspace_changed();
     };
@@ -183,27 +167,19 @@ export function attach_controller_signals(ext) {
 
 function attach_settings_signals(ext, connect) {
     const s = ext.settings.ext;
-    connect(s, 'changed::enable-shortcuts', () => {
-        ext.keybindings.sync(ext);
-        ext.indicator?.shortcuts?.setToggleState(ext.settings.enable_shortcuts());
-    });
+    connect(s, 'changed::enable-shortcuts', () => ext.keybindings.sync(ext));
     connect(s, 'changed::tiling-mode', () => ext.set_mode(ext.settings.tiling_mode()));
     connect(s, 'changed::tile-by-default', () => {
-        if (ext.settings.tile_by_default()) {
-            if (ext.mode === 'float') ext.set_mode('grid');
-        } else if (ext.mode !== 'float') {
-            ext.set_mode('float');
-        }
+        if (ext.settings.tile_by_default()) { if (ext.mode === 'float') ext.set_mode('grid'); }
+        else if (ext.mode !== 'float') ext.set_mode('float');
     });
     connect(s, 'changed::gap-inner', () => {
-        const gap = ext.settings.gap_inner();
-        set_gap_inner(ext, gap);
-        ext.indicator?.entry_gaps?.set_text(String(gap));
-        if (!ext._batch_retile) ext.retile_workspace();
+        set_gap_inner(ext, ext.settings.gap_inner());
+        ext.retile_workspace();
     });
     connect(s, 'changed::gap-outer', () => {
         set_gap_outer(ext, ext.settings.gap_outer());
-        if (!ext._batch_retile) ext.retile_workspace();
+        ext.retile_workspace();
     });
     connect(s, 'changed::smart-border', () => ext.show_border_on_focused());
     connect(s, 'changed::smart-gaps', () => {
@@ -212,17 +188,16 @@ function attach_settings_signals(ext, connect) {
     });
     connect(s, 'changed::max-window-width', () => ext.retile_workspace());
     connect(s, 'changed::show-skip-taskbar', () => ext.reload_config());
+    connect(s, 'changed::float-rules', () => ext.reload_config());
     connect(s, 'changed::active-hint', () => {
         ext.indicator?.active_hint?.setToggleState(ext.settings.active_hint());
         ext.show_border_on_focused();
     });
     connect(s, 'changed::active-hint-border-radius', () => {
-        ext.indicator?.border_radius?.set_text(String(ext.settings.active_hint_border_radius()));
         ext.invalidate_hint_style();
         ext.show_border_on_focused();
     });
     connect(s, 'changed::active-hint-size', () => {
-        ext.indicator?.border_size?.set_text(String(ext.settings.active_hint_size()));
         ext.invalidate_hint_style();
         ext.show_border_on_focused();
     });
@@ -236,20 +211,35 @@ function attach_settings_signals(ext, connect) {
     if (ext.settings.a11y) connect(ext.settings.a11y, 'changed::high-contrast', () => {
         load_theme(ext);
         ext.invalidate_hint_style();
+        for (const st of ext.auto_tiler?.forest?.stacks?.values?.() ?? []) st.refresh_style?.();
         ext.show_border_on_focused();
     });
 }
 
+export function clear_first_restack(ext, sw) {
+    if (!sw) return;
+    sw.awaiting_first_restack = false;
+    for (const key of ['restack_sig', 'map_sig']) {
+        if (sw[key]) { ext._remove_signal(sw[key], true); sw[key] = null; }
+    }
+}
+
 export function await_first_restack(ext, sw) {
-    const entry = [global.display, 0];
-    entry[1] = global.display.connect('restacked', () => {
-        ext._remove_signal(entry, true);
-        sw.restack_sig = null;
-        sw.awaiting_first_restack = false;
-        if (sw.actor_exists() && ext.auto_tiler && sw.is_tilable(ext) && !sw.meta.minimized) {
+    const finish = () => {
+        clear_first_restack(ext, sw);
+        if (!sw._unmanaged && sw.meta?.mapped && sw.actor_exists() &&
+            ext.auto_tiler && sw.is_tilable(ext) && !sw.meta.minimized) {
             ext.auto_tiler.auto_tile(ext, sw, false);
         }
-    });
-    sw.restack_sig = entry;
-    ext.signals.push(entry);
+    };
+    if (sw.meta?.mapped) { finish(); return; }
+    const shown = [sw.meta, sw.meta.connect('shown', finish)];
+    sw.restack_sig = shown;
+    ext.signals.push(shown);
+    const wm = global.window_manager;
+    if (wm) {
+        const map = [wm, wm.connect('map', (_wm, a) => { if (a?.get_meta_window?.() === sw.meta) finish(); })];
+        sw.map_sig = map;
+        ext.signals.push(map);
+    }
 }

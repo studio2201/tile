@@ -96,8 +96,18 @@ class WmOverrides {
         this.settings.set_string(SNAPSHOT_KEY, JSON.stringify(value));
     }
 
+    _batch_set_strv(id, entries) {
+        const tmp = new Gio.Settings({ schema_id: id });
+        tmp.delay();
+        try {
+            for (const [key, value] of entries) tmp.set_strv(key, value);
+        } finally {
+            tmp.apply();
+        }
+    }
+
     apply() {
-        const snapshot = this._snapshot(), originals = {}, pending = [];
+        const snapshot = this._snapshot(), originals = {}, pending = new Map();
         let changed = false;
         // The snapshot keeps every accelerator we took away: a key this pass
         // does not touch is still ours to put back, one the user changed is
@@ -120,10 +130,11 @@ class WmOverrides {
                 if (same_accels(live, next)) continue;
                 originals[id] ??= {};
                 originals[id][key] = ours ?? live;
-                pending.push({ settings, key, next });
+                if (!pending.has(id)) pending.set(id, []);
+                pending.get(id).push([key, next]);
             }
         }
-        if (pending.length === 0 && !changed) {
+        if (pending.size === 0 && !changed) {
             this.originals = originals;
             return;
         }
@@ -131,7 +142,7 @@ class WmOverrides {
         // the session dies half way through, the next enable still knows what
         // the stock accelerators used to be and can put them back.
         this._write_snapshot(originals);
-        for (const { settings, key, next } of pending) settings.set_strv(key, next);
+        for (const [id, entries] of pending.entries()) this._batch_set_strv(id, entries);
         this.originals = originals;
         log.debug(`[tile] the stock accelerators of ${Object.keys(originals).join(',')} are suppressed`);
     }
@@ -142,7 +153,16 @@ class WmOverrides {
         for (const [id, values] of Object.entries(originals)) {
             const settings = this._schema(id);
             if (!settings) continue;
-            for (const [key, value] of Object.entries(values)) settings.set_strv(key, value);
+            const changes = [];
+            for (const [key, value] of Object.entries(values)) {
+                const live = settings.get_strv(key), claimed = CLAIMED[id]?.[key];
+                if (same_accels(live, value)) continue;
+                const expected = claimed
+                    ? value.filter((a) => !new Set(claimed.map(norm_accel)).has(norm_accel(a))) : null;
+                if (expected && !same_accels(live, expected)) continue;
+                changes.push([key, value]);
+            }
+            if (changes.length > 0) this._batch_set_strv(id, changes);
         }
         this._write_snapshot({});
         this.originals = null;
@@ -193,6 +213,7 @@ export class Keybindings {
             this.enable(this.global);
             if (!ext.tiler?.window) this.enable(this.window_focus);
         } else {
+            if (ext.tiler?.window) ext.tiler.exit(ext);
             this.disable(this.global);
             this.disable(this.window_focus);
             this.wm.restore();

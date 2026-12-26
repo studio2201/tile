@@ -3,7 +3,7 @@
 
 import Adw from 'gi://Adw';
 import Gtk from 'gi://Gtk';
-import { sync_geometry_across_suite } from './color.js';
+import { sync_color_across_suite, sync_geometry_across_suite } from './color.js';
 
 export const BORDER_PRESETS = Object.freeze([
     ['Gruvbox Amber', 'rgb(251,184,108)'],
@@ -41,29 +41,36 @@ export function make_combo_row(title, subtitle, items, active_idx, on_change) {
     return [row, row];
 }
 
-export function add_smart_border_row(group, settings) {
-    const [row, sw] = make_switch_row(
-        'Smart Focus Border',
-        'Hide the active focus border when only one visible tiled window is on the monitor',
-        settings.smart_border(),
-        (v) => settings.set_smart_border(v),
-    );
-    group.add(row);
-    return sw;
-}
-
-export function make_geometry_sync_row(settings) {
+export function make_style_sync_row(settings) {
     const row = new Adw.ActionRow({
-        title: 'Sync Border Geometry',
-        subtitle: 'Apply border width and corner radius across Studio 2201 extensions (Grid, Tile, Dock, Desk)',
+        title: 'Sync Style Across Suite',
+        subtitle: 'Apply border color, width, and radius across installed Studio 2201 extensions',
     });
-    const btn = new Gtk.Button({ label: 'Sync Border Geometry', valign: Gtk.Align.CENTER, css_classes: ['pill'] });
-    btn.connect('clicked', () => btn.set_label(
-        `Synced (${sync_geometry_across_suite(settings.active_hint_size(), settings.active_hint_border_radius())})`,
-    ));
+    const btn = new Gtk.Button({ label: 'Sync Suite Style', valign: Gtk.Align.CENTER, css_classes: ['pill'] });
+    btn.connect('clicked', () => {
+        const c = sync_color_across_suite(settings.hint_color_rgba());
+        const g = sync_geometry_across_suite(settings.active_hint_size(), settings.active_hint_border_radius());
+        btn.set_label(`Synced (${Math.max(c, g)})`);
+    });
     row.add_suffix(btn);
     row.activatable_widget = btn;
     return [row, btn];
+}
+
+export function build_reset_group(settings) {
+    const group = new Adw.PreferencesGroup();
+    const row = new Adw.ActionRow({
+        title: 'Reset to Defaults',
+        subtitle: 'Restore default tiling mode, border style, gaps, and behavior settings',
+    });
+    const btn = new Gtk.Button({
+        label: 'Reset Defaults', valign: Gtk.Align.CENTER, css_classes: ['destructive-action', 'pill'],
+    });
+    btn.connect('clicked', () => settings.reset_defaults());
+    row.add_suffix(btn);
+    row.activatable_widget = btn;
+    group.add(row);
+    return group;
 }
 
 const SHORTCUT_GROUPS = Object.freeze([
@@ -76,11 +83,11 @@ const SHORTCUT_GROUPS = Object.freeze([
             ['Move Window / Swap Column / Snap Float Edge', 'Ctrl/Shift + Super + Arrows / H J K L'],
             ['Toggle Floating Exception on Window', 'Super + G'],
             ['Interactive Adjustment Mode (Move / Resize)', 'Super + Enter'],
-            ['Toggle Maximize / Close Focused Window', 'Super + M  /  Super + Q'],
+            ['Swap Window / Accept / Cancel (Adjustment Mode)', 'Ctrl + Arrows / Enter / Esc'],
         ],
     ],
     [
-        'Strip Strip &amp; Grid Stack',
+        'Strip &amp; Grid Stack',
         'Column width cycling in Strip and tabbed window stacking in Grid',
         [
             ['Toggle Split Orientation (Grid) / Full-Width Column (Strip)', 'Super + O'],
@@ -88,15 +95,15 @@ const SHORTCUT_GROUPS = Object.freeze([
             ['Cycle Strip Column Width (33% → 50% → 67% → 100%)', 'Super + R'],
             ['Promote Window to Master / First Column', 'Super + Shift + Enter'],
             ['Resize Column / Split Ratio (Inside Adjustment Mode)', 'Shift + Arrows / H J K L'],
-            ['Scroll Strip Strip or Jump to Off-Screen Column', 'Top-Bar Scroll / 8px Edge Peek'],
+            ['Scroll Strip or Jump to Off-Screen Column', 'Top-Bar Scroll / 8px Edge Peek'],
         ],
     ],
     [
         'Workspaces &amp; Monitors',
         'Navigate and migrate windows across workspaces and multi-monitor setups',
         [
-            ['Switch Workspace (Left / Down / Up / Right)', 'Super + Ctrl/Alt + Arrows / PageUp/Down'],
-            ['Move Window to Workspace', 'Super + Shift + PageUp/Down  /  Super + Alt + Shift + Arrows'],
+            ['Switch Workspace (GNOME Shell)', 'Super + Alt + Arrows / PageUp/Down'],
+            ['Move Window to Workspace', 'Super + Shift + PageUp/Down  /  Super + Alt + Shift + Up/Down'],
             ['Move Window to Another Monitor', 'Ctrl + Super + Shift + Arrows / H J K L'],
         ],
     ],
@@ -186,7 +193,7 @@ export function build_shortcuts_page() {
     return page;
 }
 
-export function build_about_page(version_name = 'v3.0.1') {
+export function build_about_page(version_name = 'v3.0.2') {
     const page = new Adw.PreferencesPage({
         title: 'About & Support',
         icon_name: 'help-about-symbolic',
@@ -202,7 +209,7 @@ export function build_about_page(version_name = 'v3.0.1') {
         title: 'Tile Release Version',
         subtitle: 'Zero-subprocess, zero-telemetry Wayland tiling extension for GNOME Shell',
     });
-    const clean_ver = String(version_name || '3.0.1').replace(/^v/, '');
+    const clean_ver = String(version_name || '3.0.2').replace(/^v/, '');
     ver_row.add_suffix(new Gtk.Label({
         label: `v${clean_ver}`, valign: Gtk.Align.CENTER, css_classes: ['monospace'],
     }));

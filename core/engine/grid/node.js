@@ -116,10 +116,10 @@ export class Node {
                 record(this.inner.entity, parent, area.clone());
                 break;
             case NodeKind.STACK: {
-                const size = (ext.dpi || 1) * 4;
+                const tab_h = Math.min((ext.dpi || 1) * 24, Math.max(0, area.height - 1));
                 this.inner.rect = area.clone();
-                this.inner.rect.y += size * 6;
-                this.inner.rect.height -= size * 6;
+                this.inner.rect.y += tab_h;
+                this.inner.rect.height = Math.max(1, this.inner.rect.height - tab_h);
                 for (const entity of this.inner.entities) record(entity, parent, this.inner.rect);
                 tiler.stack_updates?.push(this.inner);
                 break;

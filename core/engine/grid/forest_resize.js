@@ -9,46 +9,55 @@ import * as Node from './node.js';
 const { DOWN, UP, LEFT, RIGHT } = Movement;
 const MAX_PARENT_DEPTH = 64;
 
+function collapse_fork(forest, fork_entity, fork, parent, surv, depth = 0) {
+    if (depth >= MAX_PARENT_DEPTH) return null;
+    if (!surv) {
+        forest.delete_entity(fork_entity);
+        if (!parent) return null;
+        const pf = forest.forks.get(parent);
+        if (!pf) return null;
+        const ps = pf.left.is_fork(fork_entity) ? pf.right : (pf.right?.is_fork(fork_entity) ? pf.left : null);
+        return collapse_fork(forest, parent, pf, forest.parents.get(parent), ps, depth + 1);
+    }
+    if (parent) {
+        const pf = reassign_child_to_parent(forest, fork_entity, parent, surv);
+        return pf ? [parent, pf] : null;
+    }
+    if (surv.inner.kind === Node.NodeKind.FORK) reassign_children_to_parent(forest, fork_entity, surv.inner.entity, fork);
+    else [fork.left, fork.right] = [surv, null];
+    return [fork_entity, fork];
+}
+
 export function detach_from_forest(forest, ext, fork_entity, window) {
     const fork = forest.forks.get(fork_entity);
     if (!fork) return null;
-    let reflow_fork = null, stack_detach = false;
+    let reflow_fork = null, stack_detach = false, stack_removed = false;
     const parent = forest.parents.get(fork_entity);
-    if (fork.left.is_window(window)) {
-        if (parent && fork.right) {
-            const pfork = reassign_child_to_parent(forest, fork_entity, parent, fork.right);
-            if (!pfork) return null;
-            reflow_fork = [parent, pfork];
-        } else if (fork.right) {
-            reflow_fork = [fork_entity, fork];
-            if (fork.right.inner.kind === Node.NodeKind.FORK) {
-                reassign_children_to_parent(forest, fork_entity, fork.right.inner.entity, fork);
-            } else [fork.left, fork.right] = [fork.right, null];
-        } else forest.delete_entity(fork_entity);
-    } else if (fork.left.is_in_stack(window)) {
+    const on_stack_branch = (branch, surv) => {
         reflow_fork = [fork_entity, fork];
         stack_detach = true;
-        remove_from_stack(forest, ext, fork.left.inner, window, () => {
-            if (fork.right) {
-                [fork.left, fork.right] = [fork.right, null];
-                if (parent) {
-                    const pfork = reassign_child_to_parent(forest, fork_entity, parent, fork.left);
-                    reflow_fork = pfork ? [parent, pfork] : null;
-                }
-            } else {
-                forest.delete_entity(fork.entity);
-                reflow_fork = null;
-            }
+        remove_from_stack(forest, ext, branch.inner, window, () => {
+            stack_removed = true;
+            reflow_fork = collapse_fork(forest, fork_entity, fork, parent, surv);
         });
-    } else if (fork.right) {
-        const right = detach_right_branch(forest, ext, fork_entity, fork, parent, window);
-        if (right === null) return null;
-        reflow_fork = right[0];
-        stack_detach = right[1];
+    };
+    if (fork.left.is_window(window)) {
+        reflow_fork = collapse_fork(forest, fork_entity, fork, parent, fork.right);
+        if (parent && fork.right && !reflow_fork) return null;
+    } else if (fork.left.is_in_stack(window)) {
+        on_stack_branch(fork.left, fork.right);
+    } else if (fork.right?.is_window(window)) {
+        reflow_fork = collapse_fork(forest, fork_entity, fork, parent, fork.left);
+        if (parent && !reflow_fork) return null;
+    } else if (fork.right?.is_in_stack(window)) {
+        on_stack_branch(fork.right, fork.left);
     }
-    if (stack_detach) ext.windows.with(window, (w) => (w.stack = null));
+    ext.windows.with(window, (w) => {
+        w.smart_gapped = false;
+        if (stack_detach) w.stack = null;
+    });
     forest.on_detach(window);
-    if (reflow_fork && !stack_detach) {
+    if (reflow_fork && (!stack_detach || stack_removed)) {
         reflow_fork[1].rebalance_orientation();
         if (!reflow_fork[1].right) {
             reflow_fork[1].orientation_changed = false;
@@ -56,34 +65,6 @@ export function detach_from_forest(forest, ext, fork_entity, window) {
         }
     }
     return reflow_fork;
-}
-
-// The right-hand side of a detachment: the window is the right child of the
-// fork, or it sits in the stack that child holds.
-function detach_right_branch(forest, ext, fork_entity, fork, parent, window) {
-    if (fork.right.is_window(window)) {
-        if (parent) {
-            const pfork = reassign_child_to_parent(forest, fork_entity, parent, fork.left);
-            return pfork ? [[parent, pfork], false] : null;
-        }
-        const reflow_fork = [fork_entity, fork];
-        if (fork.left.inner.kind === Node.NodeKind.FORK) {
-            reassign_children_to_parent(forest, fork_entity, fork.left.inner.entity, fork);
-        } else fork.right = null;
-        return [reflow_fork, false];
-    }
-    if (fork.right.is_in_stack(window)) {
-        let reflow_fork = [fork_entity, fork];
-        remove_from_stack(forest, ext, fork.right.inner, window, () => {
-            fork.right = null;
-            if (parent) {
-                const pfork = reassign_child_to_parent(forest, fork_entity, parent, fork.left);
-                reflow_fork = pfork ? [parent, pfork] : null;
-            }
-        });
-        return [reflow_fork, true];
-    }
-    return [null, false];
 }
 
 function reassign_sibling(forest, sibling, parent) {
@@ -107,7 +88,10 @@ function reassign_child_to_parent(forest, child_entity, parent_entity, branch) {
 
 export function reassign_to_parent(forest, child, reassign) {
     const p = forest.parents.get(child.entity);
-    if (p && !reassign_child_to_parent(forest, child.entity, p, reassign)) forest.delete_entity(child.entity);
+    if (!p) return null;
+    const pfork = reassign_child_to_parent(forest, child.entity, p, reassign);
+    if (!pfork) forest.delete_entity(child.entity);
+    return pfork;
 }
 
 function reassign_children_to_parent(forest, parent_entity, child_entity, p_fork) {
@@ -142,7 +126,20 @@ function readjust_fork_ratio(forest, ext, left_length, fork) {
 }
 
 export function resize_sibling(forest, ext, fork_e, fork_c, is_left, movement, crect, shrunk) {
-    if (!fork_c.area) return;
+    if (!fork_c.area || movement === Movement.NONE) return;
+    if (movement === Movement.MOVED) {
+        const base = is_left ? fork_c.area_of_left(ext) : fork_c.area_of_right(ext);
+        const hm = crect.width === base.width ? 0 : (crect.x === base.x
+            ? (crect.width > base.width ? Movement.GROW | RIGHT : Movement.SHRINK | LEFT)
+            : (crect.width > base.width ? Movement.GROW | LEFT : Movement.SHRINK | RIGHT));
+        const vm = crect.height === base.height ? 0 : (crect.y === base.y
+            ? (crect.height > base.height ? Movement.GROW | DOWN : Movement.SHRINK | UP)
+            : (crect.height > base.height ? Movement.GROW | UP : Movement.SHRINK | DOWN));
+        if (!hm && !vm) { fork_c.measure(forest, ext, fork_c.area, forest.on_record()); return; }
+        if (hm) resize_sibling(forest, ext, fork_e, fork_c, is_left, hm, crect, (hm & Movement.SHRINK) !== 0);
+        if (vm) resize_sibling(forest, ext, fork_e, fork_c, is_left, vm, crect, (vm & Movement.SHRINK) !== 0);
+        return;
+    }
     const horiz = fork_c.is_horizontal();
     const perp = horiz ? (DOWN | UP) : (LEFT | RIGHT);
     const dir = horiz ? (shrunk ? LEFT : RIGHT) : (shrunk ? UP : DOWN);

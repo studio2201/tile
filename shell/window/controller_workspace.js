@@ -34,7 +34,7 @@ export function workspace_id(ext, window = null) {
 export function previously_focused(ext, active) {
     for (const idx of [1, 0]) {
         const prev = ext.prev_focused[idx];
-        if (prev && !Ecs.entity_eq(active.entity, prev)) return prev;
+        if (prev && !Ecs.entity_eq(active.entity, prev) && ext.windows.get(prev)) return prev;
     }
     return null;
 }
@@ -75,10 +75,7 @@ export function active_window_list(ext) {
 
 export function focus_direction(ext, dir) {
     log.debug(`[tile] focus ${dir} strip=${Boolean(ext.auto_tiler?.is_strip)}`);
-    if (ext.auto_tiler?.is_strip) {
-        focus_in_strip(ext, dir);
-        return;
-    }
+    if (ext.auto_tiler?.is_strip) { focus_in_strip(ext, dir); return; }
     const win = ext.focus_window();
     if ((dir === 'left' || dir === 'right') && win && win.stack !== null && ext.auto_tiler) {
         const stack = ext.auto_tiler.forest.stacks.get(win.stack);
@@ -101,8 +98,7 @@ export function focus_direction(ext, dir) {
 
 export function on_focused(ext, win) {
     if (!win) return;
-    ext.size_signals_unblock(win);
-    ext.prev_focused = [ext.prev_focused[1], win.entity];
+    if (!Ecs.entity_eq(ext.prev_focused[1], win.entity)) ext.prev_focused = [ext.prev_focused[1], win.entity];
     win.show_border(ext);
     if (!ext.auto_tiler || !win.is_tilable(ext)) return;
     if (ext.auto_tiler.is_strip) {
@@ -120,12 +116,13 @@ export function on_focused(ext, win) {
 
 export function move_window_to_monitor(ext, direction) {
     const win = ext.focus_window();
-    if (!win) return;
+    if (!win || win._unmanaged || !win.meta?.mapped || !win.actor_exists()) return;
     const current_mon = win.meta.get_monitor();
     const next_mon = global.display.get_monitor_neighbor_index(current_mon, direction);
     if (next_mon < 0 || next_mon === current_mon) return;
     win.meta.move_to_monitor(next_mon);
     ext.register_fn(() => {
+        if (win._unmanaged || !win.meta?.mapped || !win.actor_exists()) return;
         if (win.meta.get_monitor() !== current_mon && ext.monitors.get(win.entity)?.[0] === current_mon) {
             win.window_changed();
         }
@@ -135,7 +132,7 @@ export function move_window_to_monitor(ext, direction) {
 
 export function move_window_to_workspace(ext, direction) {
     const win = ext.focus_window(), wsm = global.workspace_manager;
-    if (!win) return;
+    if (!win || win._unmanaged || !win.meta?.mapped || !win.actor_exists()) return;
     const current_ws = win.meta.get_workspace();
     if (!current_ws) return;
     let dir = direction;
@@ -151,7 +148,9 @@ export function move_window_to_workspace(ext, direction) {
         } else return;
     }
     win.meta.change_workspace_by_index(target_ws.index(), false);
-    target_ws.activate_with_focus(win.meta, global.get_current_time());
+    if (!win._unmanaged && win.meta?.mapped && win.actor_exists()) {
+        target_ws.activate_with_focus(win.meta, global.get_current_time());
+    }
 }
 
 export function switch_mode(ext, mode) {
@@ -173,9 +172,10 @@ export function switch_mode(ext, mode) {
         ext.indicator?.sync_mode(target);
         if (target !== 'strip') {
             for (const [, win] of ext.windows.iter()) {
+                if (target === 'float') win.smart_gapped = false;
                 if (!win.meta?.minimized) {
                     win.stack_Previously_hidden = false;
-                    win.meta?.get_compositor_private?.()?.show?.();
+                    if (is_on_active_workspace(win, ext)) win.meta?.get_compositor_private?.()?.show?.();
                 }
             }
         }

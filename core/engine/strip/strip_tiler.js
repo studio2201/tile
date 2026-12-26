@@ -48,20 +48,13 @@ export class StripTiler {
         });
     }
 
-    _get_strip(id) {
-        return this.strips.get(`${id[0]}:${id[1]}`) ?? null;
-    }
-
+    _get_strip(id) { return this.strips.get(`${id[0]}:${id[1]}`) ?? null; }
     _strip(id) {
         const key = `${id[0]}:${id[1]}`;
         if (!this.strips.has(key)) this.strips.set(key, { id: [id[0], id[1]], cols: [], active: 0, scroll: 0 });
         return this.strips.get(key);
     }
-
-    _move_win(ext, win, rect) {
-        ext.size_signals_block?.(win);
-        win.move(ext, rect);
-    }
+    _move_win(ext, win, rect) { ext.size_signals_block?.(win); win.move(ext, rect); }
 
     _show_actor(win, ext, force_ws = false) {
         if (win && !win.meta?.minimized && (force_ws || is_on_active_workspace(win, ext))) {
@@ -69,7 +62,7 @@ export class StripTiler {
         }
     }
 
-    detach_window(ext, entity, activate_next = false, preserve_state = false) {
+    detach_window(ext, entity, activate_next = false, preserve_state = false, skip_key = null) {
         if (!entity) return;
         const ekey = this._entity_key(entity), win = ext.windows.get(entity);
         this.attached.remove(entity);
@@ -77,6 +70,7 @@ export class StripTiler {
             this.full_width.delete(ekey);
             this.ratios.delete(ekey);
         }
+        if (win) win.smart_gapped = false;
         if (win && this._is_alive(win)) this._show_actor(win, ext);
         for (const [key, strip] of this.strips.entries()) {
             const idx = strip.cols.findIndex((e) => Ecs.entity_eq(e, entity)), prev_active = strip.active;
@@ -84,7 +78,7 @@ export class StripTiler {
             strip.cols.splice(idx, 1);
             if (strip.cols.length === 0) {
                 this.strips.delete(key);
-                ext.sync_strip_peeks?.(strip.id, null);
+                if (key !== skip_key) ext.sync_strip_peeks?.(strip.id, null);
                 continue;
             }
             if (idx < prev_active) strip.active = prev_active - 1;
@@ -93,7 +87,7 @@ export class StripTiler {
                 ? Math.max(0, strip.scroll - 1)
                 : Math.max(0, Math.min(Math.max(0, strip.cols.length - Math.min(strip.cols.length, 3)), strip.scroll));
             this._sync_scroll(strip);
-            this.arrange_strip(ext, strip);
+            if (key !== skip_key) this.arrange_strip(ext, strip);
             const next = activate_next && idx === prev_active ? ext.windows.get(strip.cols[strip.active]) : null;
             if (next && is_on_active_workspace(next, ext)) ext.register_fn?.(() => next.activate(true));
         }
@@ -162,7 +156,7 @@ export class StripTiler {
         strip.active = next_idx;
         this._sync_scroll(strip);
         this.arrange_strip(ext, strip);
-        const target = ext.windows.get(strip.cols[next_idx]);
+        const target = strip.cols.length > 0 ? ext.windows.get(strip.cols[strip.active]) : null;
         if (!target) return false;
         log.debug(`[tile] strip focus delta=${delta} peek=${peek} active=${strip.active} scroll=${strip.scroll}`);
         this._show_actor(target, ext);
@@ -199,9 +193,13 @@ export class StripTiler {
 
     on_drop(ext, win) {
         if (!win || !win.is_tilable(ext)) return;
-        this.detach_window(ext, win.entity, false, true);
-        const strip = this._strip(ext.workspace_id(win)), area = ext.monitor_work_area(strip.id[0]);
-        const cx = ext.cursor_status?.()?.[0]?.x ?? win.rect?.()?.x ?? area.x;
+        const [cursor, cur_mon] = ext.cursor_status?.() ?? [null, null], wwid = ext.workspace_id(win);
+        const mon = cur_mon ?? wwid[0], ws = ext.should_ignore_workspace?.(mon) ? 0 : (ext.active_workspace?.() ?? wwid[1]);
+        const target_id = [mon, ws], target_key = `${mon}:${ws}`;
+        this.detach_window(ext, win.entity, false, true, target_key);
+        ext.monitors?.insert?.(win.entity, target_id);
+        const strip = this._strip(target_id), area = ext.monitor_work_area(mon);
+        const cx = cursor?.x ?? win.rect?.()?.x ?? area.x;
         const vis_count = Math.max(1, Math.min(strip.cols.length + 1, 3));
         const slot = Math.min(vis_count - 1, Math.max(0, Math.floor(((cx - area.x) / Math.max(1, area.width)) * vis_count)));
         const insert_at = strip.cols.length === 0 ? 0 : Math.min(strip.cols.length, strip.scroll + slot);
@@ -221,21 +219,21 @@ export class StripTiler {
     }
 
     sync_workspace_visibility(ext) {
-        ext.clear_strip_peeks?.();
+        const active_ws = ext.active_workspace?.();
         for (const [ent] of this.attached.iter()) {
             const win = ext.windows.get(ent);
             if (win && !is_on_active_workspace(win, ext)) this._hide_actor(win);
         }
-        this.retile_all(ext);
+        for (const strip of Array.from(this.strips.values())) {
+            if (strip.id[1] === active_ws || ext.should_ignore_workspace?.(strip.id[0])) this.arrange_strip(ext, strip);
+            else ext.sync_strip_peeks?.(strip.id, { left: null, right: null });
+        }
     }
 
     overview_show(ext, showing) {
         this.overview_visible = Boolean(showing);
-        if (!showing) {
-            this.sync_workspace_visibility(ext);
-            return;
-        }
-        ext.clear_strip_peeks?.();
+        if (!showing) { this.sync_workspace_visibility(ext); return; }
+        for (const s of this.strips.values()) ext.sync_strip_peeks?.(s.id, { left: null, right: null });
         for (const [ent] of this.attached.iter()) {
             const win = ext.windows.get(ent);
             if (win && is_on_active_workspace(win, ext)) win.meta?.get_compositor_private?.()?.show?.();

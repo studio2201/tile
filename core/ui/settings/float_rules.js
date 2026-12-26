@@ -61,7 +61,7 @@ const MAX_PATTERN_LEN = 256;
 const MAX_TARGET_LEN = 512;
 const NESTED_QUANT_RX = /\([^()]*[+*][^()]*\)[+*?{]/;
 // Alternation whose branches can match the same text, repeated: (a|a)*$ style blowups.
-const ALT_REPEAT_RX = /\\([^()]*\|[^()]*\\)[+*?{]/;
+const ALT_REPEAT_RX = /\([^()]*\|[^()]*\)[+*?{]/;
 const REGEX_META_RX = /[\\^$.*+?()[\]{}|]/;
 const escape_re = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 
@@ -151,7 +151,10 @@ export class Config {
         const cls = String(wm_class ?? '');
         const title = String(wm_title ?? '');
         for (const rule of this.float) {
-            if (rule_matches(rule, cls, title)) return !rule.disabled;
+            if (!rule.disabled && rule_matches(rule, cls, title)) return true;
+        }
+        for (const rule of this.float) {
+            if (rule.disabled && rule_matches(rule, cls, title)) return false;
         }
         if (cls) {
             const bounded = cls.length > MAX_TARGET_LEN ? cls.slice(0, MAX_TARGET_LEN) : cls;

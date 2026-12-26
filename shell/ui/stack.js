@@ -13,8 +13,16 @@ function apply_tab_style(button, style_class, style) {
     button.style = style;
 }
 function active_tab_style(ext) {
+    if (ext.settings.is_high_contrast()) return null;
     const color = ext.settings.hint_color_rgba();
     return `background: ${color}; color: ${text_color_for_css(color)};`;
+}
+function style_tab(stack, entry) {
+    const meta = entry.meta ?? stack.ext.windows.get(entry.entity)?.meta;
+    if (meta?.demands_attention || meta?.urgent) {
+        apply_tab_style(entry.button, 'tile-tab tile-tab-urgent', URGENT_TAB_STYLE);
+    } else if (entry.active) apply_tab_style(entry.button, 'tile-tab tile-tab-active', stack.active_style);
+    else apply_tab_style(entry.button, 'tile-tab tile-tab-inactive', INACTIVE_TAB_STYLE);
 }
 function create_stack_tab(stack, window, active_style) {
     const ext = stack.ext, entity = window.entity;
@@ -30,22 +38,15 @@ function create_stack_tab(stack, window, active_style) {
     entry.signals.push(button.connect('clicked', () => {
         stack.activate(entity);
         const win = ext.windows.get(entity);
-        if (win) {
-            win.activate(false);
-            ext.on_focused(win);
-        }
+        if (win) { win.activate(false); ext.on_focused(win); }
     }));
     entry.window_changed = window.meta.connect('notify::title', () => {
         label.set_text(window.title() || window.name() || 'Window');
     });
-    const on_urgency = () => {
-        if (window.meta.demands_attention || window.meta.urgent) {
-            apply_tab_style(button, 'tile-tab tile-tab-urgent', URGENT_TAB_STYLE);
-        } else if (entry.active) apply_tab_style(button, 'tile-tab tile-tab-active', stack.active_style);
-        else apply_tab_style(button, 'tile-tab tile-tab-inactive', INACTIVE_TAB_STYLE);
-    };
+    const on_urgency = () => style_tab(stack, entry);
     entry.urgency_changed = window.meta.connect('notify::urgent', on_urgency);
     entry.attention_changed = window.meta.connect('notify::demands-attention', on_urgency);
+    style_tab(stack, entry);
     return entry;
 }
 export class Stack {
@@ -57,14 +58,11 @@ export class Stack {
         });
         global.window_group.add_child(this.widgets.tabs);
         this.restack = global.display.connect('restacked', () => this.restack_tabs());
-        this.hint_signal = ext.settings.ext.connect('changed::hint-color-rgba', () => {
-            this.active_style = active_tab_style(this.ext);
-            const active_tab = this.tabs[this.active_id];
-            const meta = active_tab ? (active_tab.meta ?? this.ext.windows.get(active_tab.entity)?.meta) : null;
-            if (active_tab?.active && !meta?.urgent && !meta?.demands_attention) {
-                active_tab.button.style = this.active_style;
-            }
-        });
+        this.hint_signal = ext.settings.ext.connect('changed::hint-color-rgba', () => this.refresh_style());
+    }
+    refresh_style() {
+        this.active_style = active_tab_style(this.ext);
+        for (const tab of this.tabs) style_tab(this, tab);
     }
     on_active_workspace() {
         return this.ext.should_ignore_workspace(this.monitor) || this.workspace === this.ext.active_workspace();
@@ -76,8 +74,10 @@ export class Stack {
             this.widgets.tabs.hide();
             if (!on_active_ws) return;
             for (const c of this.tabs) {
-                const win = this.ext.windows.get(c.entity);
-                if (win && !win.meta.minimized) win.meta.get_compositor_private()?.show();
+                const win = this.ext.windows.get(c.entity), actor = win?.meta.get_compositor_private();
+                if (win && !win.meta.minimized && is_on_active_workspace(win, this.ext) && actor && !actor.is_destroyed()) {
+                    actor.show();
+                }
             }
         } else if (!on_active_ws) {
             this.widgets.tabs.hide();
@@ -89,14 +89,13 @@ export class Stack {
         }
     }
     restack_tabs() {
-        const win = this.widgets ? this.ext.windows.get(this.active) : null;
+        if (!this.widgets || !this.widgets.tabs.visible || !this.on_active_workspace()) return;
+        const win = this.ext.windows.get(this.active);
         if (!win) return;
-        if (win.meta.is_fullscreen()) {
-            this.widgets.tabs.hide();
-            return;
-        }
+        if (win.meta.is_fullscreen()) { this.widgets.tabs.hide(); return; }
         const actor = win.meta.get_compositor_private(), group = global.window_group;
-        if (actor && this.widgets.tabs.get_parent() === group && actor.get_parent() === group) {
+        if (actor && !actor.is_destroyed() && this.widgets.tabs.get_parent() === group &&
+            actor.get_parent() === group && this.widgets.tabs.get_next_sibling() !== actor) {
             group.set_child_below_sibling(this.widgets.tabs, actor);
         }
     }
@@ -109,24 +108,22 @@ export class Stack {
     }
 
     activate(entity) {
-        if (!Ecs.entity_eq(entity, this.active) && !this.tabs.some((c) => Ecs.entity_eq(c.entity, entity))) return;
+        if (!this.tabs.some((c) => Ecs.entity_eq(c.entity, entity))) return;
         this.active = entity;
         for (let i = 0; i < this.tabs.length; i += 1) {
             const c = this.tabs[i], is_active = Ecs.entity_eq(c.entity, entity);
             c.active = is_active;
-            if (is_active) {
-                this.active_id = i;
-                apply_tab_style(c.button, 'tile-tab tile-tab-active', this.active_style);
-            } else apply_tab_style(c.button, 'tile-tab tile-tab-inactive', INACTIVE_TAB_STYLE);
+            if (is_active) this.active_id = i;
+            style_tab(this, c);
             this.comp_show(c.entity, is_active);
         }
         this.restack_tabs();
     }
 
-    comp_show(entity, show, force = false) {
+    comp_show(entity, show) {
         const win = this.ext.windows.get(entity), actor = win?.meta.get_compositor_private();
-        if (!actor) return;
-        const on_active_ws = force || is_on_active_workspace(win, this.ext);
+        if (!actor || actor.is_destroyed()) return;
+        const on_active_ws = is_on_active_workspace(win, this.ext);
         if (show && !win.meta.minimized && on_active_ws) {
             actor.show();
             win.stack_Previously_hidden = false;
@@ -178,22 +175,14 @@ export class Stack {
 
     tab_disconnect(c) {
         for (const s of c.signals) {
-            try {
-                c.button.disconnect(s);
-            } catch (_e) {
-                /* ignore disposed button */
-            }
+            try { c.button.disconnect(s); } catch (_e) { /* disposed button */ }
         }
         c.signals = [];
         const meta = c.meta ?? this.ext.windows.get(c.entity)?.meta;
         for (const key of ['window_changed', 'urgency_changed', 'attention_changed']) {
             if (!c[key]) continue;
             if (meta) {
-                try {
-                    meta.disconnect(c[key]);
-                } catch (_e) {
-                    /* ignore disposed meta */
-                }
+                try { meta.disconnect(c[key]); } catch (_e) { /* disposed meta */ }
             }
             c[key] = null;
         }
@@ -222,7 +211,10 @@ export class Stack {
             const win = this.ext.windows.get(entity);
             if (win) this.add(win, false);
         }
-        if (this.tabs.length > 0) this.activate(this.active);
+        if (this.tabs.length > 0) {
+            if (this.tabs.some((c) => Ecs.entity_eq(c.entity, this.active))) this.activate(this.active);
+            else this.auto_activate();
+        }
     }
 
     replace(window, idx = null) {
@@ -247,7 +239,9 @@ export class Stack {
         this.hint_signal = null;
         for (const c of this.tabs) {
             this.tab_disconnect(c);
-            this.comp_show(c.entity, true, true);
+            const win = this.ext.windows.get(c.entity);
+            if (win) win.stack = null;
+            this.comp_show(c.entity, true);
         }
         this.tabs = [];
         this.widgets?.tabs.destroy();

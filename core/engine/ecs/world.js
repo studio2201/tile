@@ -106,6 +106,7 @@ export class World {
     }
 
     tags(entity) {
+        if (!entity || !entity_eq(this.entities_[entity[0]], entity) || this.free_set.has(entity[0])) return null;
         return this.tags_[entity[0]];
     }
 

@@ -117,25 +117,27 @@ function verify_boundaries_and_invariants() {
     const reqs = ['export default class TileExtension extends Extension', 'this.unload_theme()', 'this.ext.destroy()',
         'this.exception_dialog.close()', 'fillPreferencesWindow(window)', 'Adw.PreferencesPage', 'close-request',
         'Settings & About…', 'openPreferences', 'Star on GitHub', 'GNOME Extensions Page (extensions.gnome.org)',
-        'https://extensions.gnome.org/extension/11479/tile/', 'Default Tiling Mode &amp; Behavior',
+        'https://extensions.gnome.org/extension/11479/tile/', 'Tiling Mode &amp; Behavior',
         'Support &amp; Community', 'Tuition, Not Coffee — Help send my daughter to college',
         'https://ubermetroid.github.io/tuition-not-coffee', 'this.hint_signal', 'disconnect(this.hint_signal)',
         'notify::demands-attention', 'restore_edge_tiling', 'destroyOnClose: true', '"51"', 'name="tiling-mode"',
         'name="enable-shortcuts"', 'name="active-hint-size"', 'name="tile-move-left-global"', 'name="tile-monitor-left"',
-        'name="tile-workspace-up"', "'rgb(255,0,0)'", 'Grid (2D Grid)', 'Strip (Scrolling Strip)',
-        'Float (Floating)', 'Keyboard Shortcuts', 'Focus Follows Mouse', 'Retile Workspace', 'Smart Gaps',
-        "addToStatusArea('tile'", 'this._clickGesture.set_enabled(false)', 'button-press-event', 'scroll-event',
-        'touch-event', 'icons/tile-grid-symbolic.svg', 'icons/tile-strip-symbolic.svg',
-        'icons/tile-float-symbolic.svg', 'Grid (2D BSP)', 'Strip (Scrolling Columns)',
-        'Float (Floating & Snap)', 'Tiling Mode &amp; Window Control', 'Toggle Maximize / Close Focused Window',
-        'v3.0.1', 'match_preset(', 'Three instant layout modes:', '"name": "Studio 2201: Tile (Auto-Tiler)"',
-        'Sync Color Across Suite', 'sync_color_across_suite', 'Select your default layout mode and tiling behavior',
-        'Customize the focus border ring and 1-click color presets', 'name="smart-border"', 'name="cycle-column-width"',
-        'name="promote-to-master"', 'Smart Focus Border', 'Sync Border Geometry', 'sync_geometry_across_suite'];
+        'name="tile-workspace-up"', "'rgb(255,0,0)'", "['grid', 'Grid']", "['strip', 'Strip']", "['float', 'Float']",
+        'Show Active Border', 'Floating Window Exceptions…', 'Keyboard Shortcuts', 'Focus Follows Mouse',
+        'Retile Workspace', 'Smart Gaps', "addToStatusArea('tile'", 'this._clickGesture.set_enabled(false)',
+        'button-press-event', 'scroll-event', 'touch-event', 'icons/tile-grid-symbolic.svg',
+        'icons/tile-strip-symbolic.svg', 'icons/tile-float-symbolic.svg', 'Grid (2D BSP)', 'Strip (Scrolling Columns)',
+        'Float (Floating & Snap)', 'Tiling Mode &amp; Window Control', 'Swap Window / Accept / Cancel (Adjustment Mode)',
+        'v3.0.2', 'match_preset(', 'Three instant layout modes:', '"name": "Studio 2201: Tile (Auto-Tiler)"',
+        'Sync Style Across Suite', 'sync_color_across_suite', 'sync_geometry_across_suite', 'Adw.ExpanderRow',
+        'show_enable_switch: true', "title: 'Tiling'", "title: 'Appearance'", "title: 'Advanced'",
+        "title: 'Active Window Border'", 'Reset to Defaults', 'Tile Skip-Taskbar Windows', 'name="smart-border"',
+        'name="cycle-column-width"', 'name="promote-to-master"', 'Smart Focus Border'];
     for (const req of reqs) assert(combined.includes(req), `Missing invariant: ${req}`);
     assert(!combined.includes('Rust installer') && !combined.includes('cargo install') &&
+        !combined.includes('v2.2.0') && !combined.includes('(border=2, space=6)') &&
         !combined.toLowerCase().includes('tile-forest') && !combined.toLowerCase().includes('tile forest'),
-        'No Rust installer or tile-forest theme claim');
+        'No stale v2.2.0 text, Rust installer, or tile-forest theme claim');
 }
 
 function verify_installed_layout() {
@@ -147,10 +149,7 @@ function verify_installed_layout() {
         for (const [name, ftype] of list_dir(dir, 'standard::name,standard::type')) {
             if (name.startsWith('.')) continue;
             const full = GLib.build_filenamev([dir, name]);
-            if (ftype === Gio.FileType.DIRECTORY) {
-                stack.push(full);
-                continue;
-            }
+            if (ftype === Gio.FileType.DIRECTORY) { stack.push(full); continue; }
             if (!name.endsWith('.js')) continue;
             for (const match of read_text(full).matchAll(pattern)) {
                 const target = Gio.File.new_for_path(full).get_parent().resolve_relative_path(match[1]);
@@ -160,13 +159,11 @@ function verify_installed_layout() {
     }
 }
 
-function fake_window(ws, monitor = 0, minimized = false) {
-    return { meta: { minimized, get_monitor: () => monitor }, workspace_id: () => ws };
-}
-
-function fake_ext(active, ignored = false, hint_on = true) {
-    return { active_workspace: () => active, should_ignore_workspace: () => ignored, settings: { active_hint: () => hint_on } };
-}
+const fake_window = (ws, monitor = 0, minimized = false) => ({
+    meta: { minimized, get_monitor: () => monitor }, workspace_id: () => ws,
+});
+const fake_ext = (active, ignored = false, hint_on = true) => ({ active_workspace: () => active,
+    should_ignore_workspace: () => ignored, settings: { active_hint: () => hint_on } });
 
 function verify_hint_guards() {
     const ext = fake_ext(2);
@@ -179,7 +176,7 @@ function verify_hint_guards() {
     assert(!on_active_workspace(null, ext), 'a missing window is rejected');
     const ignored = fake_ext(2, true);
     assert(on_active_workspace(fake_window(0), ignored), 'the pinned workspace of an ignored monitor is accepted');
-    assert(!on_active_workspace(fake_window(1), ignored), 'an ignored monitor must not accept any workspace');
+    assert(on_active_workspace(fake_window(1), ignored), 'secondary monitor stays visible across primary workspaces');
     const frame = hint_frame_rect({ x: 10, y: 20, width: 100, height: 50 }, 2);
     const plain = hint_frame_rect({ x: 0, y: 0, width: 10, height: 10 }, 0);
     assert(frame.x === 8 && frame.y === 18 && frame.width === 104 && frame.height === 54 &&
@@ -187,20 +184,30 @@ function verify_hint_guards() {
 }
 
 function verify_source_guards(js_files) {
-    const border = read_text(GLib.build_filenamev([REPO_ROOT, 'shell', 'window', 'window_border.js']));
-    const signals = read_text(GLib.build_filenamev([REPO_ROOT, 'shell', 'window', 'controller_signals.js']));
-    const shell = read_text(GLib.build_filenamev([REPO_ROOT, 'shell', 'window', 'shell_window.js']));
-    const keys = read_text(GLib.build_filenamev([REPO_ROOT, 'shell', 'window', 'keybindings.js']));
-    const cw = read_text(GLib.build_filenamev([REPO_ROOT, 'shell', 'window', 'controller_workspace.js']));
-    const mt = read_text(GLib.build_filenamev([REPO_ROOT, 'shell', 'engine', 'modal', 'modal_tiler.js']));
-    const xml = read_text(GLib.build_filenamev([REPO_ROOT, 'shell', 'schemas', 'org.gnome.shell.extensions.tile.gschema.xml']));
-    const ma = read_text(GLib.build_filenamev([REPO_ROOT, 'shell', 'engine', 'modal', 'modal_actions.js']));
-    const ctrl = read_text(GLib.build_filenamev([REPO_ROOT, 'shell', 'window', 'controller.js']));
+    const rd = (rel) => read_text(GLib.build_filenamev([REPO_ROOT, ...rel.split('/')]));
+    const [border, signals, shell, keys] = ['shell/window/window_border.js', 'shell/window/controller_signals.js',
+        'shell/window/shell_window.js', 'shell/window/keybindings.js'].map(rd);
+    const [cw, mt, ma, ctrl] = ['shell/window/controller_workspace.js', 'shell/engine/modal/modal_tiler.js',
+        'shell/engine/modal/modal_actions.js', 'shell/window/controller.js'].map(rd);
+    const [xml, ind, gs, prefs, exc] = ['shell/schemas/org.gnome.shell.extensions.tile.gschema.xml',
+        'shell/ui/panel_indicator.js', 'shell/ui/settings/gsettings.js', 'shell/prefs.js',
+        'shell/ui/exception_dialog.js'].map(rd);
     assert(border.includes('window_hint_visible(win, this.ext)') && border.includes('dialog_has_focus()') &&
         border.includes('smart_border_hidden(win, this.ext)') && border.includes('addTopChrome') &&
         !border.includes('tile-border-normal') && signals.includes('ext.prev_focused[1] = null') &&
         signals.includes('on_active_workspace') && shell.includes('if (this.awaiting_first_restack) return;') &&
         shell.includes('!actor.is_destroyed()') && !shell.includes('in_destruction') &&
+        shell.includes("connect('unmanaging'") && !shell.includes('this.meta.raise()') &&
+        signals.includes("connect('shown'") && signals.includes('changed::float-rules') &&
+        !cw.includes('ext.size_signals_unblock(win)') && !ind.includes('.delay(') && !gs.includes('.delay(') &&
+        !ind.includes('number_entry') && !ind.includes('entry_gaps') && !ind.includes('border_size') &&
+        !ind.includes('border_radius') && !ind.includes('focus_follows_mouse') && !ind.includes('Show Active Hint') &&
+        !signals.includes('entry_gaps') && !signals.includes('border_size') && !signals.includes('border_radius') &&
+        !signals.includes('indicator?.shortcuts') && prefs.includes('fl_row.set_sensitive(') &&
+        prefs.indexOf('Border Corner Radius (px)') < prefs.indexOf('expander.add_row(sync_row)') &&
+        exc.includes('if (this.dialog === dlg)') && exc.includes('if (this.dialog !== dlg)') &&
+        exc.includes('if (!dlg.open())') && !exc.includes('this.open()') &&
+        ctrl.includes('win.is_maximized()') && ctrl.includes('this._destroying = true') &&
         ctrl.includes('cancel_drag_signal(this)') && !ma.includes('Node.stack_remove(ext.auto_tiler.forest'), 'guards');
     const apply_at = keys.indexOf('this.wm.apply('), enable_at = keys.indexOf('this.enable(this.global)');
     assert(apply_at !== -1 && enable_at !== -1 && apply_at < enable_at &&

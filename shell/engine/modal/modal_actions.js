@@ -31,8 +31,8 @@ const LOCATE_PROBES = new Map([
 
 function unstack_from_fork(ext, stack, focused, fork, left, right, is_left) {
     if (!ext.auto_tiler) return null;
-    const forest = ext.auto_tiler.forest;
-    const new_fork = forest.create_fork(left, right, fork.area, fork.workspace, fork.monitor);
+    const forest = ext.auto_tiler.forest, area = is_left ? fork.area_of_left(ext) : fork.area_of_right(ext);
+    const new_fork = forest.create_fork(left, right, area, fork.workspace, fork.monitor);
     if (is_left) fork.left = Node.Node.fork(new_fork[0]);
     else fork.right = Node.Node.fork(new_fork[0]);
     forest.parents.insert(new_fork[0], fork.entity);
@@ -42,12 +42,21 @@ function unstack_from_fork(ext, stack, focused, fork, left, right, is_left) {
 }
 
 function reset_smart_gap_area(ext, fork) {
-    if (fork.is_toplevel && fork.smart_gapped) {
-        fork.smart_gapped = false;
-        const rect = ext.monitor_work_area(fork.monitor);
-        rect.apply(new Rect.Rectangle([ext.gap_outer, ext.gap_outer, -ext.gap_outer * 2, -ext.gap_outer * 2]));
-        fork.set_area(rect);
+    if (!fork.is_toplevel || !fork.smart_gapped) return;
+    fork.smart_gapped = false;
+    const rect = ext.monitor_work_area(fork.monitor);
+    rect.apply(new Rect.Rectangle([ext.gap_outer, ext.gap_outer, -ext.gap_outer * 2, -ext.gap_outer * 2]));
+    const max_w = ext.settings?.max_window_width?.() ?? 0;
+    if (max_w > 0 && rect.width > max_w) {
+        rect.x += Math.floor((rect.width - max_w) / 2);
+        rect.width = max_w;
     }
+    if (fork.left.inner.kind === Node.NodeKind.WINDOW) {
+        ext.windows.with(fork.left.inner.entity, (w) => (w.smart_gapped = false));
+    } else if (fork.left.inner.kind === Node.NodeKind.STACK) {
+        for (const e of fork.left.inner.entities) ext.windows.with(e, (w) => (w.smart_gapped = false));
+    }
+    fork.set_area(rect);
 }
 
 function detach_into_fork(tiler, ext, [fork, branch, is_left], focused, orientation, reverse) {
@@ -90,7 +99,7 @@ export function move_from_stack(tiler, ext, [fork, branch, is_left], focused, di
     if (!ext.auto_tiler) return;
     const inner = branch.inner;
     if (inner.entities.length === 1) {
-        ext.auto_tiler.toggle_stacking(ext);
+        ext.auto_tiler.toggle_stacking(ext, focused);
         tiler.overlay_watch(ext, focused);
         return;
     }
@@ -104,7 +113,6 @@ export function move_from_stack(tiler, ext, [fork, branch, is_left], focused, di
             if (force_detach) Node.stack_remove(forest, inner, fentity);
             detach_into_fork(tiler, ext, [fork, branch, is_left], focused, Rect.Orientation.HORIZONTAL, delta > 0);
         }
-        ext.auto_tiler.update_stack(ext, inner);
     } else {
         Node.stack_remove(forest, inner, fentity);
         detach_into_fork(tiler, ext, [fork, branch, is_left], focused, Rect.Orientation.VERTICAL, direction === Direction.Down);
@@ -189,23 +197,23 @@ export function accept_tile(tiler, ext) {
         let tree_swapped = false;
         const is_floating = !ext.auto_tiler || ext.contains_tag(meta.entity, Ecs.Floating) ||
             !ext.auto_tiler.attached.contains(meta.entity);
-        const meta_swap = tiler.swap_window ? ext.windows.get(tiler.swap_window) : null;
+        const meta_swap = tiler.swap_window && !Ecs.entity_eq(tiler.swap_window, tiler.window)
+            ? ext.windows.get(tiler.swap_window) : null;
+        const swap_attached = Boolean(ext.auto_tiler && !ext.auto_tiler.is_strip && meta_swap &&
+            ext.auto_tiler.attached.contains(meta_swap.entity));
         if (meta_swap) {
-            if (ext.auto_tiler && !ext.auto_tiler.is_strip && !is_floating) {
+            if (!is_floating && swap_attached) {
                 tree_swapped = true;
                 ext.auto_tiler.attach_swap(ext, tiler.swap_window, tiler.window);
-            } else {
-                ext.size_signals_block(meta_swap);
-                meta_swap.move(ext, meta.rect(), () => ext.size_signals_unblock(meta_swap));
+            } else if (is_floating && !swap_attached) {
+                meta_swap.floating_rect = meta.rect();
+                meta_swap.move(ext, meta.rect());
             }
             ext.register_fn(() => meta.activate(true));
         }
         if (!tree_swapped && is_floating) {
-            ext.size_signals_block(meta);
             meta.floating_rect = Rect.Rectangle.from_meta(ext.overlay);
-            meta.move(ext, ext.overlay, () => {
-                ext.size_signals_unblock(meta);
-            });
+            meta.move(ext, ext.overlay);
         }
     }
     tiler.swap_window = null;
