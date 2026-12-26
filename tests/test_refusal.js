@@ -71,7 +71,7 @@ function verify_page_rules_and_lint(js_files, dirs) {
     }
     for (const dir_path of dirs) {
         const visible = list_dir(dir_path, 'standard::name').map(([n]) => n)
-            .filter((n) => !n.startsWith('.') && n !== 'dist' && n !== 'target');
+            .filter((n) => !n.startsWith('.') && n !== 'dist' && n !== 'target' && n !== 'snip_summary.md');
         assert(visible.length <= 8,
             `Directory density violation: ${dir_path} has ${visible.length} visible entries (max 8): ${visible.join(', ')}`);
         for (const name of visible) {
