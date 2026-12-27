@@ -40,6 +40,8 @@ export class ShellWindow {
         connect('workspace-changed', () => this.workspace_changed());
         connect('notify::wm-class', () => this.wm_class_changed());
         connect('notify::window-type', () => this.wm_class_changed());
+        connect('notify::title', () => this.wm_class_changed());
+        connect('notify::on-all-workspaces', () => this.wm_class_changed());
         connect('notify::minimized', () => this.ext.on_minimize(this));
         const on_max = () => { this._last_requested_rect = null; this.update_border_layout(); };
         connect('notify::maximized-horizontally', on_max);

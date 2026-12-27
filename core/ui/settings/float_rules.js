@@ -53,7 +53,7 @@ export const DEFAULT_RULES = Object.freeze([
     { class: 'zoom' }, { class: '^.*action=join.*$' }, { class: 'gjs' },
     { title: '^.*(Bitwarden|KeePassXC).*Password.*$' },
     { title: '^(?:Open|Save|Select|Choose) (?:File|Folder|Directory|Image|As).*$' },
-    { title: '^Picture-in-Picture$' },
+    { title: '^Picture-in-Picture$' }, { title: '^OODA Agent$' },
 ]);
 
 const REGEX_CACHE = new Map();
